@@ -8,9 +8,9 @@ import Testing
     let runtime = NativeContainerRuntime(
         stateRoot: URL(fileURLWithPath: "/state/native-runtime")
     )
-    #expect(NativeContainerRuntime.initfsReference == "ghcr.io/apple/containerization/vminit:0.45.0")
+    #expect(NativeContainerRuntime.initfsReference == "ghcr.io/apple/containerization/vminit:0.61.0")
     #expect(
-        runtime.artifactRoot.path == "/state/native-runtime/containerization-0.45.0"
+        runtime.artifactRoot.path == "/state/native-runtime/containerization-0.61.0"
     )
 }
 
@@ -22,7 +22,7 @@ import Testing
     let second = try runtime.prepareArtifactRoot()
 
     #expect(first == second)
-    #expect(first.path == root.appendingPathComponent("containerization-0.45.0").path)
+    #expect(first.path == root.appendingPathComponent("containerization-0.61.0").path)
     let rootMode =
         try FileManager.default.attributesOfItem(atPath: root.path)[.posixPermissions]
         as? NSNumber
@@ -144,7 +144,7 @@ import Testing
     #expect(try NativeContainerRuntime.parseMemory("512m") == 512 * 1024 * 1024)
     #expect(try NativeContainerRuntime.parseMemory("8G") == 8 * 1024 * 1024 * 1024)
 
-    for invalid in ["", "0", "eight-g", "18446744073709551615t"] {
+    for invalid in ["", "0", "eight-g", "9223372036854775808", "18446744073709551615t"] {
         #expect(throws: SpawnError.self) {
             _ = try NativeContainerRuntime.parseMemory(invalid)
         }

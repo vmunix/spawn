@@ -1,6 +1,5 @@
 import Containerization
 import ContainerizationArchive
-import ContainerizationEXT4
 import ContainerizationError
 import ContainerizationOS
 import Darwin
@@ -11,9 +10,8 @@ import Security
 /// library. Operational commands remain on `ContainerRunner`; the one CLI use
 /// here is an explicit OCI export bridge for spawn-managed local images.
 struct NativeContainerRuntime: ContainerRuntime {
-    static let libraryVersion = "0.45.0"
+    static let libraryVersion = "0.61.0"
     static let initfsReference = "ghcr.io/apple/containerization/vminit:\(libraryVersion)"
-    static let rootfsCapacity: UInt64 = 512 * 1024 * 1024 * 1024
 
     let stateRoot: URL
     let cliStateRoot: URL
@@ -145,73 +143,29 @@ struct NativeContainerRuntime: ContainerRuntime {
             kernel: Kernel(path: kernelPath, platform: .linuxArm),
             initfsReference: Self.initfsReference,
             imageStore: imageStore,
-            network: network
+            network: network,
+            snapshots: try SnapshotManager(path: artifactRoot.appendingPathComponent("rootfs"))
         )
-
-        let cachedRootfs = try await cacheRootfs(for: image)
-        let containerDirectory =
-            imageStoreRoot
-            .appendingPathComponent("containers")
-            .appendingPathComponent(id)
-        try FileManager.default.createDirectory(
-            at: containerDirectory,
-            withIntermediateDirectories: false
-        )
-        let rootfs: Containerization.Mount
-        do {
-            rootfs = try cachedRootfs.clone(
-                to: containerDirectory.appendingPathComponent("rootfs.ext4").path
-            )
-        } catch {
-            try? FileManager.default.removeItem(at: containerDirectory)
-            throw error
-        }
 
         let container: LinuxContainer
         do {
             container = try await manager.create(
                 id,
                 image: image,
-                rootfs: rootfs,
-                networking: true
+                networking: true,
+                vm: VMResources(
+                    cpus: launch.cpus,
+                    memoryInBytes: launch.memoryInBytes + VMResources.guestMemoryOverhead
+                )
             ) { config in
                 launch.apply(to: &config, terminal: terminal)
             }
         } catch {
             try? manager.releaseNetwork(id)
-            try? FileManager.default.removeItem(at: containerDirectory)
             throw error
         }
 
         return PreparedContainer(manager: manager, container: container)
-    }
-
-    private func cacheRootfs(for image: Containerization.Image) async throws -> Containerization.Mount {
-        let cacheDirectory = artifactRoot.appendingPathComponent("rootfs")
-        try FileManager.default.createDirectory(
-            at: cacheDirectory,
-            withIntermediateDirectories: true
-        )
-        let digestKey = image.digest.replacingOccurrences(of: ":", with: "-")
-        let path = cacheDirectory.appendingPathComponent("\(digestKey).ext4")
-
-        if !FileManager.default.fileExists(atPath: path.path) {
-            do {
-                let unpacker = EXT4Unpacker(capacityInBytes: Self.rootfsCapacity)
-                _ = try await unpacker.unpack(image, for: .current, at: path)
-            } catch {
-                try? FileManager.default.removeItem(at: path)
-                throw error
-            }
-        }
-
-        return .block(
-            format: "ext4",
-            source: path.path,
-            destination: "/",
-            options: [],
-            runtimeOptions: ["vzDiskImageSynchronizationMode=fsync"]
-        )
     }
 
     private func newestKernel(in directory: URL) throws -> URL {
@@ -299,7 +253,8 @@ struct NativeContainerRuntime: ContainerRuntime {
             throw SpawnError.runtimeError("Invalid native backend memory value: '\(value)'.")
         }
         let result = quantity.multipliedReportingOverflow(by: multiplier)
-        guard !result.overflow, result.partialValue > 0 else {
+        // The library converts the cgroup memory limit to Int64 before starting the VM.
+        guard !result.overflow, result.partialValue > 0, result.partialValue <= UInt64(Int64.max) else {
             throw SpawnError.runtimeError("Invalid native backend memory value: '\(value)'.")
         }
         return result.partialValue
@@ -555,9 +510,7 @@ private struct NativeFileHandleWriter: Writer, @unchecked Sendable {
     func close() throws {}
 }
 
-/// Containerization 0.45.0's `AsyncSignalHandler.cancel()` finishes its stream
-/// while holding the same mutex that the stream termination callback re-enters.
-/// Use dispatch sources until that recursive-lock crash is fixed upstream.
+/// Forward host signals and terminal resizes for the lifetime of the guest process.
 private final class NativeSignalForwarder: @unchecked Sendable {
     nonisolated(unsafe) private var sources: [any DispatchSourceSignal] = []
     private let handledSignals: [Int32]

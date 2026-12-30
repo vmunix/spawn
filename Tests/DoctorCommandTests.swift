@@ -577,8 +577,8 @@ private func namesPath(_ detail: String, _ path: String) -> Bool {
             path: "/state/native-runtime",
             entries: [
                 NativeCacheStore.Entry(
-                    name: "containerization-0.45.0",
-                    path: "/state/native-runtime/containerization-0.45.0",
+                    name: "containerization-0.61.0",
+                    path: "/state/native-runtime/containerization-0.61.0",
                     allocatedBytes: 4096,
                     isCurrent: true,
                     isPendingDeletion: false

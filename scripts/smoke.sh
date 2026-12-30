@@ -177,10 +177,31 @@ expect_contains "${REPLY}" "spawn-js" "spawn image list"
 # adapter tests still pass.
 run_and_capture "Native backend: launch plan reaches the VM" \
   "${SPAWN_BIN}" -C "${ROOT}/fixtures/cpp-sample" --runtime spawn --toolchain base \
-  --backend native-experimental --env SPAWN_NATIVE_SMOKE=ready -- /bin/bash -lc \
-  'set -e; test "$PWD" = /workspace/cpp-sample; test -f CMakeLists.txt; test "$SPAWN_NATIVE_SMOKE" = ready; test "$(id -u)" = 1001; echo "PASS: native launch plan"'
+  --backend native-experimental --cpus 2 --memory 2g --env SPAWN_NATIVE_SMOKE=ready -- /bin/bash -lc \
+  'set -e
+   test "$PWD" = /workspace/cpp-sample
+   test -f CMakeLists.txt
+   test "$SPAWN_NATIVE_SMOKE" = ready
+   test "$(id -u)" = 1001
+   touch /home/coder/.spawn-first-launch
+   echo "PASS: native launch plan"
+   echo "native cpus: $(getconf _NPROCESSORS_ONLN)"
+   grep "^MemTotal:" /proc/meminfo'
 expect_contains "${REPLY}" "PASS: native launch plan" "native launch plan"
-native_containers="${XDG_STATE_HOME}/spawn/native-runtime/containerization-0.45.0/images/containers"
+native_version_root="${XDG_STATE_HOME}/spawn/native-runtime/containerization-0.61.0"
+native_containers="${native_version_root}/images/containers"
+native_snapshot_identity() {
+  local snapshots=("${native_version_root}"/rootfs/*.ext4)
+  [[ ${#snapshots[@]} -eq 1 && -s "${snapshots[0]}" ]] || fail "expected one populated native rootfs snapshot"
+  stat -f '%N:%i:%m' "${snapshots[0]}"
+}
+native_snapshot="$(native_snapshot_identity)"
+expect_regex "${REPLY}" '^native cpus: 2$' "native VM CPU count"
+# Linux reserves some RAM at boot. Allow up to 256 MiB below the 2 GiB request.
+native_memory_kib="$(awk '/^MemTotal:/ { print $2 }' <<<"${REPLY}")"
+[[ "${native_memory_kib}" =~ ^[0-9]+$ ]] || fail "missing native VM memory"
+(( native_memory_kib >= 1792 * 1024 && native_memory_kib <= 2176 * 1024 )) \
+  || fail "unexpected native VM memory: ${native_memory_kib} KiB"
 [[ -d "${native_containers}" ]] || fail "native launch did not create its expected container directory"
 native_children="$(find "${native_containers}" -mindepth 1 -maxdepth 1 -print)" \
   || fail "could not inspect native launch cleanup"
@@ -190,7 +211,6 @@ run_and_capture "Doctor reports native artifact state" "${SPAWN_BIN}" doctor --j
 REPLY="$(unescape_json_slashes "${REPLY}")"
 expect_regex "${REPLY}" '"nativeCache"[[:space:]]*:' "native doctor JSON payload"
 expect_regex "${REPLY}" '"isCurrent"[[:space:]]*:[[:space:]]*true' "native doctor current cache"
-native_version_root="${XDG_STATE_HOME}/spawn/native-runtime/containerization-0.45.0"
 expect_contains "${REPLY}" "${native_version_root}" "native doctor cache path"
 run_and_capture "Doctor human output reports native artifact state" "${SPAWN_BIN}" doctor
 expect_contains "${REPLY}" "Native cache" "native doctor human check"
@@ -201,7 +221,7 @@ expect_contains "${REPLY}" "${native_version_root}" "native doctor human cache p
 section "Native cache clean refuses an active launch"
 native_busy_output="${SMOKE_TEMP_ROOT}/native-busy.log"
 "${SPAWN_BIN}" -C "${ROOT}/fixtures/cpp-sample" --runtime spawn --toolchain base \
-  --backend native-experimental -- /bin/bash -lc 'echo NATIVE_BUSY; sleep 10' \
+  --backend native-experimental -- /bin/bash -lc 'test ! -e /home/coder/.spawn-first-launch || exit 1; echo NATIVE_BUSY; sleep 10' \
   >"${native_busy_output}" 2>&1 &
 NATIVE_BUSY_PID=$!
 for _ in {1..100}; do
@@ -217,6 +237,8 @@ expect_contains "${native_clean_busy}" "in use by an active launch" "native clea
 [[ -d "${native_version_root}" ]] || fail "native cleanup removed an active VM's artifacts"
 wait "${NATIVE_BUSY_PID}" || fail "native busy launch failed"
 NATIVE_BUSY_PID=""
+native_snapshot_after="$(native_snapshot_identity)"
+[[ "${native_snapshot_after}" = "${native_snapshot}" ]] || fail "second native launch replaced the snapshot"
 
 run_and_capture "Native cache clean reclaims the current version" "${SPAWN_BIN}" cache clean --native
 [[ ! -e "${native_version_root}" ]] || fail "native cache clean left the current version behind"

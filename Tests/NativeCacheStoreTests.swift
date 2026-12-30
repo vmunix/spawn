@@ -21,7 +21,7 @@ import Testing
 
     let snapshot = try store.snapshot()
     #expect(snapshot.entries.count == 1)
-    #expect(snapshot.entries.first?.name == "containerization-0.45.0")
+    #expect(snapshot.entries.first?.name == "containerization-0.61.0")
     #expect(snapshot.entries.first?.isCurrent == true)
     #expect(snapshot.entries.first?.isPendingDeletion == false)
     #expect(snapshot.allocatedBytes > 0)

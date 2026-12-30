@@ -34,11 +34,11 @@ Older caches remain available for manual cleanup after an upgrade.
 
 | Artifact | Source | Native ownership and lifetime |
 |----------|--------|-------------------------------|
-| OCI image | The local CLI image selected by spawn | Exported with `container image save`, securely extracted, then imported into `<state>/native-runtime/containerization-0.45.0/images`; refreshed when the inspected index digest changes |
+| OCI image | The local CLI image selected by spawn | Exported with `container image save`, securely extracted, then imported into `<state>/native-runtime/containerization-0.61.0/images`; refreshed when the inspected index digest changes |
 | Linux kernel | The newest `vmlinux-*` installed by the CLI | Read in place, following Apple's Containerization examples; never copied or modified |
-| initfs | `ghcr.io/apple/containerization/vminit:0.45.0` | Pulled by Containerization into the versioned image store and materialized there |
-| cached rootfs | Imported image layers | Unpacked once into an immutable sparse ext4 image at `<state>/native-runtime/containerization-0.45.0/rootfs/<digest>.ext4` |
-| launch rootfs | Cached rootfs | Copy-on-write clone under `<state>/native-runtime/containerization-0.45.0/images/containers/<id>/`, deleted after the launch |
+| initfs | `ghcr.io/apple/containerization/vminit:0.61.0` | Pulled by Containerization into the versioned image store and materialized there |
+| cached rootfs | Imported image layers | Unpacked once into an immutable sparse ext4 image at `<state>/native-runtime/containerization-0.61.0/rootfs/<platform-manifest-hex>.ext4` |
+| launch rootfs | Cached rootfs | Copy-on-write clone under `<state>/native-runtime/containerization-0.61.0/images/containers/<id>/`, deleted after the launch |
 | VM network | `VmnetNetwork` | Allocated per launch and released during container deletion |
 | build caches | Existing host directories under `<state>/caches` | Unchanged; passed through the semantic mount plan and shared with the guest through VirtioFS |
 
@@ -62,10 +62,10 @@ reclaimable size without removing artifacts.
 | Launch concern | Containerization API |
 |----------------|----------------------|
 | OCI import | `ImageStore.load(from:)` after `ContainerizationArchive.ArchiveReader` extraction |
-| initfs and manager | `ContainerManager(kernel:initfsReference:imageStore:network:)` |
-| root filesystem | `EXT4Unpacker`, then `Mount.clone(to:)` for each launch |
+| initfs and manager | `ContainerManager(kernel:initfsReference:imageStore:network:snapshots:)` |
+| root filesystem | `SnapshotManager` unpacks each platform manifest once. `ContainerManager.create` clones its snapshot for each launch. |
 | workspace/cache mounts | `Mount.share(source:destination:options:)` |
-| process and resources | `LinuxContainer.Configuration` process, CPU, and memory fields |
+| process and resources | `LinuxContainer.Configuration` process and cgroup limits, plus `VMResources` for VM sizing with guest memory overhead |
 | lifecycle | `ContainerManager.create`, then `LinuxContainer.create/start/wait/stop` and `ContainerManager.delete` |
 | terminal | `Terminal.current`, raw mode, resize events, and terminal process I/O |
 | signals and init | Host dispatch signal sources, `LinuxContainer.kill`, and `configuration.useInit` |
@@ -77,10 +77,8 @@ or VM networking choices above. Those are adapter implementation details.
 
 - The first launch of a changed image pays an OCI export/import and ext4 unpack
   cost. Warm launches reuse the imported image and immutable rootfs.
-- The ext4 rootfs is a 512 GB logical sparse file. For the current
-  `spawn-base:latest`, the populated rootfs uses about 1.6 GB and the complete
-  native cache about 2.4 GB of physical host storage; image contents and host
-  filesystem behavior will change those figures.
+- The rootfs snapshot is a sparse ext4 file with a default capacity of 512 GiB.
+  The native state directory must support copy-on-write clones (for example, APFS).
 - Native launches still require the CLI installation for the selected local
   image and installed kernel, even though the VM launch itself bypasses
   `container run`.
@@ -92,9 +90,6 @@ or VM networking choices above. Those are adapter implementation details.
   collection. It preserves workspace build caches and older native layouts.
 - Retained native containers are unsupported. A plan that requests one fails
   before artifact work begins.
-- Containerization 0.45.0's `AsyncSignalHandler.cancel()` recursively enters
-  its own mutex through the stream termination callback. The adapter uses host
-  dispatch signal sources until that upstream helper is safe to cancel.
 
 The adapter enables init for every launch so termination signals reach the
 workload and orphaned children are reaped. It forwards `SIGINT` and `SIGTERM`,
